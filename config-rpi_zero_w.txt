@@ -25,3 +25,8 @@ hdmi_force_hotplug=1
 # Hand the whole panel to the framebuffer; the firmware's default
 # overscan compensation insets 48 px on every side.
 disable_overscan=1
+
+# 720x720 @ 60Hz custom HDMI timing
+hdmi_group=2
+hdmi_mode=87
+hdmi_cvt=720 720 60 1 0 0 0
