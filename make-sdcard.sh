@@ -183,7 +183,7 @@ docker run --rm -e FW_PIN -e SIZE_MB -e OUT -e DTBS \
 
 	# Format + populate the partition via mtools (offset = 2048 * 512).
 	OFF=$((2048 * 512))
-	mformat -i "${OUT}@@${OFF}" -F -v PIZZA ::
+	mkfs.vfat -F 32 -n PIZZA --offset=2048 "$OUT" >/dev/null
 	DTB_PATHS=""
 	for f in $DTBS ; do DTB_PATHS="${DTB_PATHS} /blobs/$f" ; done
 	mcopy -i "${OUT}@@${OFF}" /blobs/bootcode.bin /blobs/start.elf /blobs/fixup.dat \
