@@ -56,7 +56,9 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends             cmake ninja-build gperf ccache device-tree-compiler             python3-venv python3-dev xz-utils curl git
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build gperf ccache device-tree-compiler \
+            python3-venv python3-dev xz-utils curl git
 
       - name: Install Zephyr toolchain (${{ matrix.toolchain }})
         if: steps.filter.outputs.run == 'true'
@@ -88,39 +90,165 @@ jobs:
           [ -s "$BLOB_DIR/brcmfmac43430-sdio.txt" ] || curl -fsSL -o "$BLOB_DIR/brcmfmac43430-sdio.txt" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/brcm/brcmfmac43430-sdio.txt"
           [ -s "$BLOB_DIR/brcmfmac43430-sdio.clm_blob" ] || curl -fsSL -o "$BLOB_DIR/brcmfmac43430-sdio.clm_blob" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/cypress/cyfmac43430-sdio.clm_blob"
 
-      - name: Clone ArduinoCore-zephyr (pizza branch)
+      - name: Clone & patch ArduinoCore-zephyr (enable 720x720 HDMI API)
         if: steps.filter.outputs.run == 'true'
         run: |
           git clone --depth=1 -b pizza https://github.com/jetpax/ArduinoCore-zephyr.git "$HOME/ArduinoCore-zephyr"
+          for v in rpi_zero_w_bcm2835 rpi_zero_2w_bcm2710; do
+            cat >> "$HOME/ArduinoCore-zephyr/variants/${v}/${v}.conf" << 'EOFCONF'
+
+          # --- HDMI display (VideoCore framebuffer, 720x720) ---
+          CONFIG_DISPLAY=y
+          CONFIG_BCM2835_FB=y
+          EOFCONF
+            cat >> "$HOME/ArduinoCore-zephyr/variants/${v}/${v}.overlay" << 'EOFOVL'
+
+          &vc_fb {
+          	render-width = <720>;
+          	render-height = <720>;
+          	status = "okay";
+          };
+
+          / {
+          	chosen {
+          		zephyr,display = &vc_fb;
+          	};
+          };
+          EOFOVL
+          done
+
+          cat > "$HOME/ArduinoCore-zephyr/loader/pizza_hdmi.c" << 'EOFC'
+          #include <zephyr/kernel.h>
+          #include <zephyr/device.h>
+          #include <zephyr/drivers/display.h>
+          #include <zephyr/llext/symbol.h>
+          #include <stdint.h>
+          #include <stddef.h>
+
+          #define PIZZA_HDMI_MAX_W 720
+          #define PIZZA_HDMI_MAX_H 720
+
+          static const struct device *pizza_disp;
+          static int pizza_w;
+          static int pizza_h;
+          static uint32_t pizza_fb[PIZZA_HDMI_MAX_W * PIZZA_HDMI_MAX_H];
+
+          int pizza_hdmi_init(int *width, int *height)
+          {
+          	if (!DT_HAS_CHOSEN(zephyr_display)) {
+          		return -ENODEV;
+          	}
+          	pizza_disp = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
+          	if (!device_is_ready(pizza_disp)) {
+          		pizza_disp = NULL;
+          		return -ENODEV;
+          	}
+          	struct display_capabilities caps;
+          	display_get_capabilities(pizza_disp, &caps);
+          	pizza_w = (int)caps.x_resolution;
+          	pizza_h = (int)caps.y_resolution;
+          	if (width) {
+          		*width = pizza_w;
+          	}
+          	if (height) {
+          		*height = pizza_h;
+          	}
+          	return 0;
+          }
+
+          uint32_t *pizza_hdmi_fb(void)
+          {
+          	return pizza_fb;
+          }
+
+          void pizza_hdmi_clear(uint32_t argb)
+          {
+          	size_t count = (size_t)PIZZA_HDMI_MAX_W * PIZZA_HDMI_MAX_H;
+          	for (size_t i = 0; i < count; i++) {
+          		pizza_fb[i] = argb;
+          	}
+          }
+
+          int pizza_hdmi_write(int x, int y, int w, int h, const uint32_t *buf)
+          {
+          	if (!pizza_disp || !buf || w <= 0 || h <= 0) {
+          		return -EINVAL;
+          	}
+          	struct display_buffer_descriptor desc = {
+          		.buf_size = (size_t)w * (size_t)h * sizeof(uint32_t),
+          		.width = (uint16_t)w,
+          		.height = (uint16_t)h,
+          		.pitch = (uint16_t)w,
+          		.frame_incomplete = false,
+          	};
+          	return display_write(pizza_disp, (uint16_t)x, (uint16_t)y, &desc, buf);
+          }
+
+          int pizza_hdmi_present(void)
+          {
+          	if (!pizza_disp) {
+          		return -ENODEV;
+          	}
+          	int w = (pizza_w > 0 && pizza_w <= PIZZA_HDMI_MAX_W) ? pizza_w : PIZZA_HDMI_MAX_W;
+          	int h = (pizza_h > 0 && pizza_h <= PIZZA_HDMI_MAX_H) ? pizza_h : PIZZA_HDMI_MAX_H;
+          	return pizza_hdmi_write(0, 0, w, h, pizza_fb);
+          }
+
+          EXPORT_SYMBOL(pizza_hdmi_init);
+          EXPORT_SYMBOL(pizza_hdmi_fb);
+          EXPORT_SYMBOL(pizza_hdmi_clear);
+          EXPORT_SYMBOL(pizza_hdmi_write);
+          EXPORT_SYMBOL(pizza_hdmi_present);
+          EOFC
 
       - name: Build PiZZaBoot (HDMI boot menu)
         if: steps.filter.outputs.run == 'true'
         run: |
           source "$HOME/.zephyr-venv/bin/activate"
           cd "$HOME/zephyrproject"
-          west build -p always -b "${{ matrix.board }}"             -s "$GITHUB_WORKSPACE/apps/PiZZaBoot"             -d "$HOME/build-pizzaboot"
+          west build -p always -b "${{ matrix.board }}" \
+            -s "$GITHUB_WORKSPACE/apps/PiZZaBoot" \
+            -d "$HOME/build-pizzaboot"
 
       - name: Build PiZZa Shell (HDMI + Wi-Fi + GPIO + SD)
         if: steps.filter.outputs.run == 'true'
         run: |
           source "$HOME/.zephyr-venv/bin/activate"
           cd "$HOME/zephyrproject"
-          west build -p always -b "${{ matrix.board }}"             -s "$GITHUB_WORKSPACE/apps/PizzaShell"             -d "$HOME/build-pizzashell"
+          west build -p always -b "${{ matrix.board }}" \
+            -s "$GITHUB_WORKSPACE/apps/PizzaShell" \
+            -d "$HOME/build-pizzashell"
 
-      - name: Build Arduino Loader (Wi-Fi + GPIO + PWM + I2S + USB-CDC)
+      - name: Build Arduino Loader (HDMI 720x720 + Wi-Fi + GPIO + PWM + USB-CDC)
         if: steps.filter.outputs.run == 'true'
         run: |
           source "$HOME/.zephyr-venv/bin/activate"
           cd "$HOME/zephyrproject"
-          west build -p always -b "${{ matrix.zephyr_target }}"             -s "$HOME/ArduinoCore-zephyr/loader"             -d "$HOME/build-arduino" --             -DEXTRA_ZEPHYR_MODULES="$HOME/ArduinoCore-zephyr"             -DTOOLCHAIN_HAS_GLIBCXX=ON
+          west build -p always -b "${{ matrix.zephyr_target }}" \
+            -s "$HOME/ArduinoCore-zephyr/loader" \
+            -d "$HOME/build-arduino" -- \
+            -DEXTRA_ZEPHYR_MODULES="$HOME/ArduinoCore-zephyr" \
+            -DTOOLCHAIN_HAS_GLIBCXX=ON
 
-      - name: Build flashable SD card image (.img.xz)
+      - name: Build flashable SD card images (.img.xz)
         if: steps.filter.outputs.run == 'true'
         run: |
           chmod +x ./make-sdcard.sh
-          ./make-sdcard.sh "${{ matrix.board }}"             --menu "$HOME/build-pizzaboot/zephyr/zephyr.bin"             "Arduino=$HOME/build-arduino/zephyr/zephyr.bin"             "PiZZa Shell=$HOME/build-pizzashell/zephyr/zephyr.bin"             -o "pizza-menu-${{ matrix.board }}.img"
           mkdir -p dist
+          # 1. Direct-boot Arduino image (boots straight into Arduino USB-CDC + HDMI, no menu)
+          ./make-sdcard.sh "${{ matrix.board }}" \
+            "$HOME/build-arduino/zephyr/zephyr.bin" \
+            -o "pizza-arduino-direct-${{ matrix.board }}.img"
+          xz -T0 -6 -c "pizza-arduino-direct-${{ matrix.board }}.img" > "dist/pizza-arduino-direct-${{ matrix.board }}.img.xz"
+
+          # 2. Boot-menu image (Arduino default + PiZZa Shell)
+          ./make-sdcard.sh "${{ matrix.board }}" \
+            --menu "$HOME/build-pizzaboot/zephyr/zephyr.bin" \
+            "Arduino=$HOME/build-arduino/zephyr/zephyr.bin" \
+            "PiZZa Shell=$HOME/build-pizzashell/zephyr/zephyr.bin" \
+            -o "pizza-menu-${{ matrix.board }}.img"
           xz -T0 -6 -c "pizza-menu-${{ matrix.board }}.img" > "dist/pizza-menu-${{ matrix.board }}.img.xz"
+
           cp "$HOME/build-pizzaboot/zephyr/zephyr.bin" "dist/bootmenu-${{ matrix.board }}.bin"
           cp "$HOME/build-arduino/zephyr/zephyr.bin" "dist/arduino-${{ matrix.board }}.bin"
           cp "$HOME/build-pizzashell/zephyr/zephyr.bin" "dist/pizzashell-${{ matrix.board }}.bin"
