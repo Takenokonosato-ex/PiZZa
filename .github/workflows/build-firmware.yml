@@ -1,0 +1,131 @@
+name: Build PiZZa Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: "Target board to build"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - rpi_zero_2w
+          - rpi_zero_w
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-firmware.yml"
+      - "apps/**"
+      - "config*.txt"
+      - "make-sdcard.sh"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: rpi_zero_2w
+            zephyr_target: rpi_zero_2w/bcm2710
+            toolchain: aarch64-zephyr-elf
+            toolchain_url: https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v1.0.1/toolchain_gnu_linux-x86_64_aarch64-zephyr-elf.tar.xz
+          - board: rpi_zero_w
+            zephyr_target: rpi_zero_w/bcm2835
+            toolchain: arm-zephyr-eabi
+            toolchain_url: https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v1.0.1/toolchain_gnu_linux-x86_64_arm-zephyr-eabi.tar.xz
+
+    steps:
+      - name: Check board filter
+        id: filter
+        run: |
+          SELECTED="${{ github.event.inputs.board || 'both' }}"
+          if [ "$SELECTED" = "both" ] || [ "$SELECTED" = "${{ matrix.board }}" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout PiZZa
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends             cmake ninja-build gperf ccache device-tree-compiler             python3-venv python3-dev xz-utils curl git
+
+      - name: Install Zephyr toolchain (${{ matrix.toolchain }})
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          mkdir -p "$HOME/zephyr-sdk"
+          curl -fsSL "${{ matrix.toolchain_url }}" | tar -xJ -C "$HOME/zephyr-sdk"
+          CROSS_BIN=$(find "$HOME/zephyr-sdk" -type f -name "${{ matrix.toolchain }}-gcc" | head -n 1)
+          CROSS_DIR=$(dirname "$CROSS_BIN")
+          echo "ZEPHYR_TOOLCHAIN_VARIANT=cross-compile" >> "$GITHUB_ENV"
+          echo "CROSS_COMPILE=${CROSS_DIR}/${{ matrix.toolchain }}-" >> "$GITHUB_ENV"
+          echo "Using CROSS_COMPILE=${CROSS_DIR}/${{ matrix.toolchain }}-"
+
+      - name: Set up Zephyr workspace (jetpax/zephyr dev)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          python3 -m venv "$HOME/.zephyr-venv"
+          source "$HOME/.zephyr-venv/bin/activate"
+          pip install --quiet --upgrade pip west
+          west init -m https://github.com/jetpax/zephyr --mr dev "$HOME/zephyrproject"
+          cd "$HOME/zephyrproject"
+          west config manifest.project-filter -- "-hal_.*,+hal_broadcom"
+          west update --narrow -o=--depth=1
+          west zephyr-export
+          pip install --quiet -r zephyr/scripts/requirements-base.txt
+          west blobs fetch hal_broadcom
+
+      - name: Clone ArduinoCore-zephyr (pizza branch)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          git clone --depth=1 -b pizza https://github.com/jetpax/ArduinoCore-zephyr.git "$HOME/ArduinoCore-zephyr"
+
+      - name: Build PiZZaBoot (HDMI boot menu)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          source "$HOME/.zephyr-venv/bin/activate"
+          cd "$HOME/zephyrproject"
+          west build -p always -b "${{ matrix.board }}"             -s "$GITHUB_WORKSPACE/apps/PiZZaBoot"             -d "$HOME/build-pizzaboot"
+
+      - name: Build PiZZa Shell (HDMI + Wi-Fi + GPIO + SD)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          source "$HOME/.zephyr-venv/bin/activate"
+          cd "$HOME/zephyrproject"
+          west build -p always -b "${{ matrix.board }}"             -s "$GITHUB_WORKSPACE/apps/PizzaShell"             -d "$HOME/build-pizzashell"
+
+      - name: Build Arduino Loader (Wi-Fi + GPIO + PWM + I2S + USB-CDC)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          source "$HOME/.zephyr-venv/bin/activate"
+          cd "$HOME/zephyrproject"
+          west build -p always -b "${{ matrix.zephyr_target }}"             -s "$HOME/ArduinoCore-zephyr/loader"             -d "$HOME/build-arduino" --             -DEXTRA_ZEPHYR_MODULES="$HOME/ArduinoCore-zephyr"             -DTOOLCHAIN_HAS_GLIBCXX=ON
+
+      - name: Build flashable SD card image (.img.xz)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          chmod +x ./make-sdcard.sh
+          ./make-sdcard.sh "${{ matrix.board }}"             --menu "$HOME/build-pizzaboot/zephyr/zephyr.bin"             "Arduino=$HOME/build-arduino/zephyr/zephyr.bin"             "PiZZa Shell=$HOME/build-pizzashell/zephyr/zephyr.bin"             -o "pizza-menu-${{ matrix.board }}.img"
+          xz -T0 -6 "pizza-menu-${{ matrix.board }}.img"
+          mkdir -p dist
+          mv "pizza-menu-${{ matrix.board }}.img.xz" dist/
+          cp "$HOME/build-pizzaboot/zephyr/zephyr.bin" "dist/bootmenu-${{ matrix.board }}.bin"
+          cp "$HOME/build-arduino/zephyr/zephyr.bin" "dist/arduino-${{ matrix.board }}.bin"
+          cp "$HOME/build-pizzashell/zephyr/zephyr.bin" "dist/pizzashell-${{ matrix.board }}.bin"
+          ls -lh dist/
+
+      - name: Upload firmware artifacts
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pizza-firmware-${{ matrix.board }}
+          path: dist/
+          retention-days: 30
