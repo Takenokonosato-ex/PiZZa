@@ -82,6 +82,9 @@ jobs:
           west zephyr-export
           pip install --quiet -r zephyr/scripts/requirements-base.txt
           west blobs fetch hal_broadcom
+          CLM="$HOME/zephyrproject/modules/hal/broadcom/zephyr/blobs/img/brcmfmac/brcmfmac43430-sdio.clm_blob"
+          mkdir -p "$(dirname "$CLM")"
+          [ -s "$CLM" ] || curl -fsSL -o "$CLM" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/cypress/cyfmac43430-sdio.clm_blob"
 
       - name: Clone ArduinoCore-zephyr (pizza branch)
         if: steps.filter.outputs.run == 'true'
@@ -114,9 +117,8 @@ jobs:
         run: |
           chmod +x ./make-sdcard.sh
           ./make-sdcard.sh "${{ matrix.board }}"             --menu "$HOME/build-pizzaboot/zephyr/zephyr.bin"             "Arduino=$HOME/build-arduino/zephyr/zephyr.bin"             "PiZZa Shell=$HOME/build-pizzashell/zephyr/zephyr.bin"             -o "pizza-menu-${{ matrix.board }}.img"
-          xz -T0 -6 "pizza-menu-${{ matrix.board }}.img"
           mkdir -p dist
-          mv "pizza-menu-${{ matrix.board }}.img.xz" dist/
+          xz -T0 -6 -c "pizza-menu-${{ matrix.board }}.img" > "dist/pizza-menu-${{ matrix.board }}.img.xz"
           cp "$HOME/build-pizzaboot/zephyr/zephyr.bin" "dist/bootmenu-${{ matrix.board }}.bin"
           cp "$HOME/build-arduino/zephyr/zephyr.bin" "dist/arduino-${{ matrix.board }}.bin"
           cp "$HOME/build-pizzashell/zephyr/zephyr.bin" "dist/pizzashell-${{ matrix.board }}.bin"
