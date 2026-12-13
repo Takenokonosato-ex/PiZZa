@@ -82,9 +82,11 @@ jobs:
           west zephyr-export
           pip install --quiet -r zephyr/scripts/requirements-base.txt
           west blobs fetch hal_broadcom
-          CLM="$HOME/zephyrproject/modules/hal/broadcom/zephyr/blobs/img/brcmfmac/brcmfmac43430-sdio.clm_blob"
-          mkdir -p "$(dirname "$CLM")"
-          [ -s "$CLM" ] || curl -fsSL -o "$CLM" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/cypress/cyfmac43430-sdio.clm_blob"
+          BLOB_DIR="$HOME/zephyrproject/modules/hal/broadcom/zephyr/blobs/img/brcmfmac"
+          mkdir -p "$BLOB_DIR"
+          [ -s "$BLOB_DIR/brcmfmac43430-sdio.bin" ] || curl -fsSL -o "$BLOB_DIR/brcmfmac43430-sdio.bin" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/cypress/cyfmac43430-sdio.bin"
+          [ -s "$BLOB_DIR/brcmfmac43430-sdio.txt" ] || curl -fsSL -o "$BLOB_DIR/brcmfmac43430-sdio.txt" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/brcm/brcmfmac43430-sdio.txt"
+          [ -s "$BLOB_DIR/brcmfmac43430-sdio.clm_blob" ] || curl -fsSL -o "$BLOB_DIR/brcmfmac43430-sdio.clm_blob" "https://github.com/RPi-Distro/firmware-nonfree/raw/bookworm/debian/config/brcm80211/cypress/cyfmac43430-sdio.clm_blob"
 
       - name: Clone ArduinoCore-zephyr (pizza branch)
         if: steps.filter.outputs.run == 'true'
