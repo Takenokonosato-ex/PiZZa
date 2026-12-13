@@ -77,7 +77,7 @@ jobs:
           pip install --quiet --upgrade pip west
           west init -m https://github.com/jetpax/zephyr --mr dev "$HOME/zephyrproject"
           cd "$HOME/zephyrproject"
-          west config manifest.project-filter -- "-hal_.*,+hal_broadcom"
+          west config manifest.project-filter -- "-hal_.*,-nrf_hw_models,+hal_broadcom"
           west update --narrow -o=--depth=1
           west zephyr-export
           pip install --quiet -r zephyr/scripts/requirements-base.txt
